@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
+import androidx.room.withTransaction
 
 @Composable
 internal fun SyncManager(context:Context,track:Track,lyric:Lyric,now:NowPlaying,modelReady:Boolean,onSaved:()->Unit,onClose:()->Unit,onManualEdit:()->Unit){
@@ -28,6 +29,7 @@ internal fun SyncManager(context:Context,track:Track,lyric:Lyric,now:NowPlaying,
     var saving by remember{mutableStateOf(false)}
     var progress by remember{mutableIntStateOf(0)}
     var status by remember{mutableStateOf("")}
+    var qualityDetails by remember{mutableStateOf("")}
     var task by remember{mutableStateOf<Job?>(null)}
     var language by remember{mutableStateOf("auto")}
     var preview by remember{mutableStateOf(emptyList<Line>())}
@@ -47,20 +49,22 @@ internal fun SyncManager(context:Context,track:Track,lyric:Lyric,now:NowPlaying,
     val matching=now.libraryKey==track.key
     val next=times.indexOfFirst{it.isBlank()}
     fun load(lines:List<Line>,kind:String){
-        times=lines.map{LyricDisplay.timestamp(it.ms)};source=kind;uncertain=emptySet();mode="edit"
+        times=lines.map{LyricDisplay.timestamp(it.ms)};source=kind;uncertain=emptySet();qualityDetails="";mode="edit"
     }
     fun startAi(){
-        running=true;progress=0;preview=emptyList();status="AI 분석 준비";mode="ai"
+        running=true;progress=0;preview=emptyList();qualityDetails="";status="AI 분석 준비";mode="ai"
         task=scope.launch{
             try{
                 val result=DeviceLyrics.extract(context,track,language,preview={raw->
                     scope.launch{if(running)preview=Lrc.parse(raw)}
                 }){n,stage->scope.launch{if(running){progress=n;status=stage}}}
                 status="원본 가사와 인식 시간 매칭 중"
-                val marks=withContext(Dispatchers.Default){PlainSync.align(original,Lrc.parse(result),track.duration)}
-                if(marks.isEmpty()){status="신뢰할 만한 매칭을 찾지 못했습니다. 수동 싱크를 사용해 주세요.";mode="menu"}
+                val marks=withContext(Dispatchers.Default){PlainSync.align(original,Lrc.parse(result.lrc),track.duration)}
+                val quality=AiQualityReport.from(result)
+                if(marks.isEmpty()){qualityDetails=quality.details;status="신뢰할 만한 매칭을 찾지 못했습니다. 수동 싱크를 사용해 주세요.";mode="menu"}
                 else{
                     load(marks.map{Line(it.ms,it.text)},PlainSync.AI_SOURCE)
+                    qualityDetails=quality.details
                     uncertain=marks.indices.filter{!marks[it].matched}.toSet()
                     status="원문 유지 · 매칭 "+(marks.size-uncertain.size)+"/"+marks.size+"줄 · 추정 "+uncertain.size+"줄 검토 필요"
                 }
@@ -80,6 +84,7 @@ internal fun SyncManager(context:Context,track:Track,lyric:Lyric,now:NowPlaying,
         Column(Modifier.fillMaxWidth().heightIn(max=470.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
             Text(track.title,style=MaterialTheme.typography.titleMedium)
             if(status.isNotBlank())Text(status,fontSize=13.sp)
+            if(!running)AiQualityPanel(qualityDetails)
             when(mode){
                 "menu"->{
                     Text("원본 가사 "+rows.size+"줄 · 원문 유지",fontSize=14.sp)
@@ -107,7 +112,7 @@ internal fun SyncManager(context:Context,track:Track,lyric:Lyric,now:NowPlaying,
                     LinearProgressIndicator(progress={progress/100f},modifier=Modifier.fillMaxWidth())
                     Text("실시간 인식 미리보기 · "+preview.size+"줄",fontSize=14.sp)
                     LazyColumn(state=previewState,modifier=Modifier.weight(1f,fill=false)){items(preview){Text("["+LyricDisplay.timestamp(it.ms)+"] "+it.text,Modifier.padding(vertical=4.dp),fontSize=13.sp)}}
-                    Text("25초 음원 구간별 갱신 · 인식 결과와 원문을 분석 후 비교합니다.",fontSize=12.sp)
+                    Text("음원 구간별 갱신 · 인식 결과와 원문을 분석 후 비교합니다.",fontSize=12.sp)
                 }
                 "edit"->{
                     Text(if(matching)"현재 재생 위치: "+LyricDisplay.timestamp(now.position) else "삼성 뮤직에서 이 곡을 재생하세요. 시간 직접 입력도 가능합니다.",fontSize=13.sp)
@@ -137,7 +142,11 @@ internal fun SyncManager(context:Context,track:Track,lyric:Lyric,now:NowPlaying,
             saving=true
             scope.launch{
                 try{
-                    LyricsDb.get(context).dao().put(lyric.copy(plain=original,synced=draft,source=source,status="FOUND",edited=true,offset=0,fetched=System.currentTimeMillis()))
+                    val db=LyricsDb.get(context)
+                    db.withTransaction {
+                        check(AiQueueRules.fingerprint(db.dao().get(track.key))==AiQueueRules.fingerprint(lyric)){"기존 가사가 변경되었습니다. 다시 열어 주세요."}
+                        db.dao().put(lyric.copy(plain=original,synced=draft,source=source,status="FOUND",edited=true,offset=0,fetched=System.currentTimeMillis()))
+                    }
                     Playback.retry.value++;onSaved()
                 }catch(e:CancellationException){throw e}catch(e:Exception){status="저장 실패: "+e.message}
                 finally{saving=false}

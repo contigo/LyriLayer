@@ -2,6 +2,7 @@ package com.chaoseye.lyrilayer
 
 import android.content.Context
 import com.chaoseye.ailyrickit.AiLyricKit
+import com.chaoseye.ailyrickit.engine.ExtractionResult
 import android.net.Uri
 import android.os.Build
 import kotlinx.coroutines.*
@@ -78,7 +79,7 @@ object DeviceLyrics {
             }finally{tmp.delete()}
         }
     }
-    suspend fun extract(c:Context,t:Track,language:String,retainForBatch:Boolean=false,preview:(String)->Unit={},progress:(Int,String)->Unit):String=lock.withLock{
+    suspend fun extract(c:Context,t:Track,language:String,retainForBatch:Boolean=false,preview:(String)->Unit={},progress:(Int,String)->Unit):ExtractionResult=lock.withLock{
         _activeAnalysis.value=AiAnalysisProgress(t.key,0)
         try {
         withContext(Dispatchers.IO){
@@ -115,10 +116,10 @@ object DeviceLyrics {
                         }
                     },preview=preview)
                 currentCoroutineContext().ensureActive()
-                if(Lrc.parse(result.lrc).isEmpty())throw IOException("인식된 가사가 없습니다")
+                if(result.lines.isEmpty() && !AiQualityReport.from(result).needsReview)throw IOException("인식된 가사가 없습니다")
                 report(100,"확인 후 저장하세요")
                 success=true
-                return@withContext result.lrc
+                return@withContext result
             }finally{if(!retainForBatch||!reuse||!success)closeCached()}
         }
         }finally{_activeAnalysis.value=null;if(!retainForBatch)withContext(NonCancellable+Dispatchers.IO){closeCached()}}

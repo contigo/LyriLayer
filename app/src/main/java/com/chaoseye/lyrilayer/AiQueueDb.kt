@@ -2,6 +2,8 @@ package com.chaoseye.lyrilayer
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "ai_queue")
@@ -15,7 +17,8 @@ internal data class AiQueueEntry(
     val plain: String = "",
     val baseline: String = "",
     val uncertain: Int = 0,
-    val language: String = "auto"
+    val language: String = "auto",
+    @ColumnInfo(defaultValue = "''") val qualityDetails: String = ""
 )
 @Dao
 internal interface AiQueueDao {
@@ -27,17 +30,22 @@ internal interface AiQueueDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(entries: List<AiQueueEntry>)
     @Update suspend fun update(entry: AiQueueEntry)
     @Query("UPDATE ai_queue SET state='pending', message='이전 분석 중단 · 다시 시작 가능' WHERE state='running'") suspend fun recover()
-    @Query("UPDATE ai_queue SET state='pending', message='', draft='', plain='', baseline='', uncertain=0 WHERE state='failed'") suspend fun retryFailed()
+    @Query("UPDATE ai_queue SET state='pending', message='', draft='', plain='', baseline='', uncertain=0, qualityDetails='' WHERE state='failed'") suspend fun retryFailed()
     @Query("DELETE FROM ai_queue WHERE `key`=:key AND state!='running'") suspend fun remove(key: String)
     @Query("DELETE FROM ai_queue WHERE state IN ('saved','skipped')") suspend fun clearFinished()
 }
-@Database(entities=[AiQueueEntry::class], version=1, exportSchema=false)
+@Database(entities=[AiQueueEntry::class], version=2, exportSchema=false)
 internal abstract class AiQueueDb: RoomDatabase() {
     abstract fun dao(): AiQueueDao
     companion object {
+        internal val MIGRATION_1_2 = object : Migration(1,2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE ai_queue ADD COLUMN qualityDetails TEXT NOT NULL DEFAULT ''")
+            }
+        }
         @Volatile private var instance: AiQueueDb? = null
         fun get(context: Context): AiQueueDb = instance ?: synchronized(this) {
-            instance ?: Room.databaseBuilder(context.applicationContext, AiQueueDb::class.java, "ai_queue.db").build().also { instance = it }
+            instance ?: Room.databaseBuilder(context.applicationContext, AiQueueDb::class.java, "ai_queue.db").addMigrations(MIGRATION_1_2).build().also { instance = it }
         }
     }
 }

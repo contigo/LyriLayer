@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.flowOf
 import androidx.work.WorkManager
+import androidx.room.withTransaction
 import androidx.work.WorkInfo
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -147,6 +148,8 @@ class MainActivity : ComponentActivity() {
         var aiTarget by remember { mutableStateOf<Track?>(null) }
         var aiLanguage by remember { mutableStateOf("auto") }
         var aiResult by remember { mutableStateOf("") }
+        var aiQuality by remember { mutableStateOf<AiQualityReport?>(null) }
+        var aiBaseline by remember { mutableStateOf<String?>(null) }
         var aiPreview by remember { mutableStateOf("") }
         var aiStatus by remember { mutableStateOf("") }
         var aiProgress by remember { mutableIntStateOf(0) }
@@ -156,12 +159,12 @@ class MainActivity : ComponentActivity() {
         var aiTask by remember { mutableStateOf<Job?>(null) }
         var aiRunId by remember { mutableIntStateOf(0) }
         fun clearAi(){
-            aiTrack=null;aiTarget=null;aiResult="";aiPreview="";aiStatus="";aiProgress=0;aiFailed=false
+            aiTrack=null;aiTarget=null;aiResult="";aiQuality=null;aiBaseline=null;aiPreview="";aiStatus="";aiProgress=0;aiFailed=false
         }
         fun openAi(t:Track){
             if(aiTarget?.key!=t.key){
                 if(aiTarget!=null){aiTrack=aiTarget;return}
-                aiTarget=t;aiLanguage="auto";aiProgress=0;aiResult="";aiPreview="";aiFailed=false
+                aiTarget=t;aiLanguage="auto";aiProgress=0;aiResult="";aiQuality=null;aiBaseline=null;aiPreview="";aiFailed=false
                 aiStatus="AI가 음악에서 가사를 추정합니다. 보컬 분리 없이 분석하므로 검토가 필요합니다."
             }
             aiTrack=t
@@ -464,7 +467,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         if(aiTarget!=null)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            Text("✦ "+aiTarget?.title.orEmpty()+" · "+when{aiRunning->"AI 분석 중 $aiProgress%";aiFailed->"분석 실패 / 중단";aiResult.isNotBlank()->"검토 대기";else->"분석 준비"},color=aiColor,modifier=Modifier.weight(1f),fontSize=14.sp)
+                            Text("✦ "+aiTarget?.title.orEmpty()+" · "+when{aiRunning->"AI 분석 중 $aiProgress%";aiFailed->"분석 실패 / 중단";(aiResult.isNotBlank()||aiQuality!=null)->"검토 대기";else->"분석 준비"},color=aiColor,modifier=Modifier.weight(1f),fontSize=14.sp)
                             TextButton(onClick={aiTrack=aiTarget}){Text("열기")}
                         }
                         if(message.isNotBlank())Text(message,color=if(messageStatus=="AI")aiColor else resultColor(messageStatus),fontSize=12.sp,maxLines=2)
@@ -480,7 +483,7 @@ class MainActivity : ComponentActivity() {
                             val rowLabel=when{
                                 activeAi&&aiRunning -> "✦ AI 분석 중 · $aiProgress%"
                                 activeAi&&aiFailed -> "AI 분석 실패 / 중단"
-                                activeAi&&aiResult.isNotBlank() -> "✦ AI 분석 완료 · 검토 대기"
+                                activeAi&&(aiResult.isNotBlank()||aiQuality!=null) -> "✦ AI 분석 완료 · 검토 대기"
                                 else -> LyricDisplay.label(l?.status,l?.source,!l?.synced.isNullOrBlank())
                             }
                             val rowColor=when{activeAi&&aiFailed->failureColor;activeAi||generated->aiColor;else->resultColor(l?.status.orEmpty())}
@@ -809,15 +812,17 @@ class MainActivity : ComponentActivity() {
                     }
                     if(!modelReady)Text("설정에서 AI 모델을 먼저 다운로드하세요.")
                     Button(enabled=modelReady&&!aiRunning&&!aiSaving,onClick={
-                        aiRunning=true;aiResult="";aiPreview="";aiProgress=0;aiFailed=false;aiStatus="AI 분석 준비"
+                        aiRunning=true;aiResult="";aiQuality=null;aiBaseline=null;aiPreview="";aiProgress=0;aiFailed=false;aiStatus="AI 분석 준비"
                         val language=aiLanguage
                         val runId=++aiRunId
                         aiTask=scope.launch{
                             try{
-                                aiResult=DeviceLyrics.extract(this@MainActivity,t,language,
+                                aiBaseline=AiQueueRules.fingerprint(db.dao().get(t.key))
+                                val extraction=DeviceLyrics.extract(this@MainActivity,t,language,
                                     preview={raw->runOnUiThread{if(aiRunning&&aiRunId==runId)aiPreview=raw}}
                                 ){n,stage->runOnUiThread{if(aiRunning&&aiRunId==runId){aiProgress=n.coerceIn(0,100);aiStatus=stage}}}
-                                aiPreview=aiResult;aiProgress=100;aiStatus="AI 가사를 검토한 뒤 저장하세요."
+                                aiResult=extraction.lrc;aiQuality=AiQualityReport.from(extraction)
+                                aiPreview=aiResult;aiProgress=100;aiStatus=if(aiQuality?.needsReview==true)"품질 검토 필요 · "+aiQuality!!.summary else "AI 가사를 검토한 뒤 저장하세요."
                             }catch(e:CancellationException){aiFailed=true;aiStatus="분석 중단 · 미리보기는 저장되지 않습니다.";throw e}
                             catch(e:Exception){aiFailed=true;aiStatus="분석 오류: ${e.message}"}
                             catch(e:LinkageError){aiFailed=true;aiStatus="이 기기에서 AI 엔진을 불러올 수 없습니다."}
@@ -846,14 +851,21 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if(aiRunning)Text("앱을 열어 두세요. 창을 닫아도 현재 화면에서 진행률을 확인할 수 있습니다.",fontSize=12.sp)
-                    if(!aiRunning&&!aiFailed&&aiResult.isNotBlank())OutlinedTextField(aiResult,{aiResult=it},label={Text("AI 생성 LRC · 검토 및 수정")},modifier=Modifier.fillMaxWidth().heightIn(min=160.dp,max=240.dp))
+                    if(!aiRunning&&!aiFailed)AiQualityPanel(aiQuality?.details.orEmpty())
+                    if(!aiRunning&&!aiFailed&&aiQuality!=null)OutlinedTextField(aiResult,{aiResult=it},label={Text("AI 생성 LRC · 검토 및 수정")},modifier=Modifier.fillMaxWidth().heightIn(min=160.dp,max=240.dp))
                 }
-            },confirmButton={TextButton(enabled=!aiRunning&&!aiFailed&&!aiSaving&&Lrc.parse(aiResult).isNotEmpty(),onClick={
+            },confirmButton={TextButton(enabled=!aiRunning&&!aiFailed&&!aiSaving&&aiBaseline!=null&&Lrc.parse(aiResult).any{it.text.isNotBlank()},onClick={
                 aiSaving=true
                 scope.launch{
                     try{
                         val raw=aiResult
-                        db.dao().put(Lyric(t.key,Lrc.parse(raw).joinToString("\n"){it.text},raw,LyricDisplay.AI_SOURCE,"FOUND",edited=true))
+                        db.withTransaction {
+                            val current=db.dao().get(t.key)
+                            check(aiBaseline!=null&&AiQueueRules.fingerprint(current)==aiBaseline){"분석 후 기존 가사가 변경되어 저장하지 않았습니다."}
+                            check(current?.plain.isNullOrBlank()&&current?.synced.isNullOrBlank()){"기존 가사는 가사 관리에서 수정하세요."}
+                            db.dao().put(Lyric(t.key,Lrc.parse(raw).joinToString("\n"){it.text},raw,LyricDisplay.AI_SOURCE,"FOUND",edited=true))
+                        }
+                        Playback.retry.value++
                         messageStatus="AI";message="AI 가사 저장 완료";clearAi()
                     }catch(e:CancellationException){throw e}
                     catch(e:Exception){aiStatus="저장 오류: ${e.message}"}

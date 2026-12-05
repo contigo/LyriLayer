@@ -57,7 +57,7 @@ internal object AiQueue {
                 while(isActive) {
                     val item=mutex.withLock {
                         val next=dao.nextPending()?:return@withLock null
-                        next.copy(state="running",message="분석 준비").also{active=it;dao.update(it)}
+                        next.copy(state="running",message="분석 준비",qualityDetails="").also{active=it;dao.update(it)}
                     }?:break
                     val t=tracks[item.key]
                     val db=LyricsDb.get(c).dao()
@@ -103,24 +103,26 @@ internal object AiQueue {
                         }
                         if (!DeviceLyrics.supported() || !DeviceLyrics.ready(c)) error("온라인 싱크 가사 없음 · AI 모델을 다운로드하세요.")
                         _live.update { it.copy(stage="AI 분석 준비") }
-                        val raw=DeviceLyrics.extract(c,t,item.language,retainForBatch=true,preview={text->
+                        val extraction=DeviceLyrics.extract(c,t,item.language,retainForBatch=true,preview={text->
                             _live.update{old->if(old.key==item.key&&!old.stopping)old.copy(preview=text)else old}
                         }){n,stage->
                             _live.update{old->if(old.key==item.key&&!old.stopping)old.copy(percent=n.coerceIn(0,100),stage=stage)else old}
                         }
                         currentCoroutineContext().ensureActive()
-                        val heard=Lrc.parse(raw).filter{it.text.isNotBlank()&&it.ms<t.duration}
-                        if(heard.isEmpty())error("인식된 가사 없음")
+                        val quality=AiQualityReport.from(extraction)
+                        val heard=Lrc.parse(extraction.lrc).filter{it.text.isNotBlank()&&it.ms<t.duration}
+                        if(heard.isEmpty()&&!quality.needsReview)error("인식된 가사 없음")
                         val original=before?.plain.orEmpty()
                         val marks=if(kind==AiQueueRules.ALIGN)withContext(Dispatchers.Default){PlainSync.align(original,heard,t.duration)}else emptyList()
-                        if(kind==AiQueueRules.ALIGN&&marks.isEmpty())error("기존 가사와 일치하는 인식 구간 없음")
+                        if(kind==AiQueueRules.ALIGN&&marks.isEmpty()&&!quality.needsReview)error("기존 가사와 일치하는 인식 구간 없음")
                         val draft=if(kind==AiQueueRules.ALIGN)PlainSync.lrc(marks.map{Line(it.ms,it.text)})else PlainSync.lrc(heard)
                         val plain=if(kind==AiQueueRules.ALIGN)original else heard.joinToString("\n"){it.text}
-                        val uncertain=marks.count{!it.matched}
+                        val uncertain=if(kind==AiQueueRules.ALIGN&&marks.isEmpty())PlainSync.rows(original).size else marks.count{!it.matched}
                         val elapsed=android.os.SystemClock.elapsedRealtime()-started
                         completedCount++;elapsedTotal+=elapsed
                         val resultMessage=if(kind==AiQueueRules.ALIGN)"매칭 "+(marks.size-uncertain)+"/"+marks.size+"줄 · 검토 필요" else "AI 생성 가사 · 검토 필요"
-                        val result=item.copy(kind=kind,state="review",draft=draft,plain=plain,baseline=AiQueueRules.fingerprint(before),uncertain=uncertain,message=resultMessage+" · "+AiPerformance.time(elapsed))
+                        val reviewMessage=if(quality.needsReview)quality.summary+" · 자동 저장 보류" else resultMessage
+                        val result=item.copy(kind=kind,state="review",draft=draft,plain=plain,baseline=AiQueueRules.fingerprint(before),uncertain=uncertain,message=reviewMessage+" · "+AiPerformance.time(elapsed),qualityDetails=quality.details)
                         // Persist the review draft before attempting automatic registration.
                         mutex.withLock {
                             dao.update(result)
@@ -129,7 +131,7 @@ internal object AiQueue {
                                 prefs.getBoolean(AiAutoSave.EXTRACT_KEY,AiAutoSave.DEFAULT_ENABLED),
                                 prefs.getBoolean(AiAutoSave.ALIGN_KEY,AiAutoSave.DEFAULT_ENABLED),
                                 prefs.getBoolean(AiAutoSave.REVIEW_UNCERTAIN_KEY,AiAutoSave.DEFAULT_ENABLED),
-                                if(kind==AiQueueRules.ALIGN)marks.size else heard.size,uncertain)
+                                if(kind==AiQueueRules.ALIGN)marks.size else heard.size,uncertain,needsQualityReview=quality.needsReview)
                             if(allowed){
                                 try{saveResult(c,dao,result,draft,true)}
                                 catch(e:CancellationException){throw e}
@@ -172,6 +174,7 @@ internal object AiQueue {
     }
     // Called under queue mutex; use the existing lyrics DB transaction to prevent races with edits/searches.
     private suspend fun saveResult(c:Context,queue:AiQueueDao,item:AiQueueEntry,raw:String,automatic:Boolean){
+        check(!automatic||item.qualityDetails.isBlank()){ "AI 품질 검토가 필요합니다." }
         val parsed=Lrc.parse(raw)
         if(parsed.none{it.text.isNotBlank()})error("유효한 LRC 가사가 없습니다.")
         if(item.kind==AiQueueRules.ALIGN&&parsed.map{it.text}!=PlainSync.rows(item.plain))error("자동 싱크는 원본 가사 순서와 문장을 유지해야 합니다.")

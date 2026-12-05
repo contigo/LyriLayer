@@ -8,6 +8,10 @@ class AiAutoSaveTest {
         assertFalse(AiAutoSave.allowed(AiQueueRules.EXTRACT,false,true,true,10,0))
         assertFalse(AiAutoSave.allowed(AiQueueRules.ALIGN,true,false,true,10,0))
     }
+    @Test fun qualityFindingsAlwaysRequireManualReview(){
+        assertFalse(AiAutoSave.allowed(AiQueueRules.EXTRACT,true,true,false,10,0,needsQualityReview=true))
+        assertFalse(AiAutoSave.allowed(AiQueueRules.ALIGN,true,true,false,10,0,needsQualityReview=true))
+    }
     @Test fun alignmentThreshold(){
         assertTrue(AiAutoSave.allowed(AiQueueRules.ALIGN,true,true,true,10,2))
         assertFalse(AiAutoSave.allowed(AiQueueRules.ALIGN,true,true,true,10,3))
