@@ -168,3 +168,6 @@ Apache License 2.0 (LICENSE).
 ## v0.1.48 — Native cancellation and PCM allocation
 - Per-decode whisper abort callback with scoped JNI global reference and worker thread attachment; language detection remains cooperative between calls.
 - PCM allocation uses bounded duration hints and transfers the final exact array without an unnecessary copy when capacity matches. Actual device cancellation latency and memory savings require measurement.
+
+## v0.1.49 — 혼합 문자 검토
+- 한글/라틴/가나 혼합 결과를 수동 검토 대상으로 표시하고 자동 저장을 보류합니다. 한자만으로 일본어를 추정하지 않습니다. 원문 및 기존 단일 Small Q5_1 추론 정책을 유지하며 추가 추론을 수행하지 않습니다. 문자 종류는 언어 판정 또는 정확도 측정이 아닙니다.
