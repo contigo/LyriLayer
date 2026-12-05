@@ -46,6 +46,24 @@ class EngineTest {
         assertEquals(1,fake.closes)
     }
 
+    @Test fun cancellationSignalIsSticky() {
+        var stop=false
+        val signal=NativeCancellation { stop }
+        assertFalse(signal.isCancelled())
+        stop=true
+        assertTrue(signal.isCancelled())
+        stop=false
+        assertTrue(signal.isCancelled())
+    }
+    @Test fun converterUsesExactOutputAndRejectsAppendAfterFinish() {
+        val c=Pcm16kConverter(16000,1,Pcm16kConverter.Format.S16,maxSamples=8,expectedSamples=2)
+        val b=ByteBuffer.allocate(6).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(3){b.putShort(16384.toShort())};b.flip();c.append(b)
+        val result=c.finish()
+        assertArrayEquals(floatArrayOf(.5f,.5f,.5f),result,0f)
+        assertSame(result,c.finish())
+        try { c.append(b);fail("append after finish") } catch(_:IllegalStateException){}
+    }
     @Test fun resamplingPreservesDuration() {
         for(rate in listOf(8000,16000,22050,44100,48000,96000)){
             val converter=Pcm16kConverter(rate,2,Pcm16kConverter.Format.S16)

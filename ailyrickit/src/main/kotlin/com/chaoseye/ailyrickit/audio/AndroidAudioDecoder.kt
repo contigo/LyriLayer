@@ -49,7 +49,7 @@ class AndroidAudioDecoder(context: Context) {
                 }
                 val sig = Triple(rate, channels, pcm)
                 check(signature == null || signature == sig || converter?.size == 0) { "PCM format changed mid-stream" }
-                if (signature != sig || converter == null) { converter = Pcm16kConverter(rate, channels, pcm); signature = sig }
+                if (signature != sig || converter == null) { converter = Pcm16kConverter(rate, channels, pcm, expectedSamples = duration?.let { (it * 16).toInt().coerceAtLeast(1) }); signature = sig }
                 return checkNotNull(converter)
             }
             val info = MediaCodec.BufferInfo()

@@ -4,6 +4,36 @@
 #include <cmath>
 #include <string>
 #include <vector>
+#include <atomic>
+
+// whisper_full joins its workers before returning. The global reference is scoped to that call.
+struct AbortState {
+    JavaVM *vm;
+    jobject signal;
+    jmethodID method;
+    std::atomic<bool> stopped{false};
+    std::atomic<bool> failed{false};
+};
+static bool abort_decode(void *opaque) {
+    auto *s=static_cast<AbortState*>(opaque);
+    if(s->stopped.load())return true;
+    JNIEnv *env=nullptr;
+    bool attached=false;
+    const auto status=s->vm->GetEnv(reinterpret_cast<void**>(&env),JNI_VERSION_1_6);
+    if(status==JNI_EDETACHED){
+        if(s->vm->AttachCurrentThread(&env,nullptr)!=JNI_OK){s->failed=true;s->stopped=true;return true;}
+        attached=true;
+    }else if(status!=JNI_OK){s->failed=true;s->stopped=true;return true;}
+    const bool stop=env->CallBooleanMethod(s->signal,s->method)==JNI_TRUE;
+    if(env->ExceptionCheck()){
+        // A worker exception cannot propagate across JNI threads. Abort and report failure.
+        if(attached){env->ExceptionClear();s->failed=true;}
+        s->stopped=true;
+    }
+    if(stop)s->stopped=true;
+    if(attached)s->vm->DetachCurrentThread();
+    return s->stopped.load();
+}
 
 static std::vector<float> samples(JNIEnv *e,jfloatArray pcm) {
     if (!pcm) return {};
@@ -31,15 +61,22 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_chaoseye_ailyrickit_engine_Nati
     auto lang=whisper_lang_str(id); if(!lang)return nullptr;
     return bytes(e,std::string(lang)+"\t"+std::to_string(prob[id]));
 }
-extern "C" JNIEXPORT jbyteArray JNICALL Java_com_chaoseye_ailyrickit_engine_NativeWhisperBackend_nativeDecode(JNIEnv *e,jobject,jlong handle,jfloatArray pcm,jint threads,jstring language) {
-    auto ctx=reinterpret_cast<whisper_context*>(handle);auto x=samples(e,pcm);if(!ctx||x.empty()||!language)return nullptr;
-    const char *lang=e->GetStringUTFChars(language,nullptr);if(!lang)return nullptr;
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_chaoseye_ailyrickit_engine_NativeWhisperBackend_nativeDecode(JNIEnv *e,jobject,jlong handle,jfloatArray pcm,jint threads,jstring language,jobject signal) {
+    auto ctx=reinterpret_cast<whisper_context*>(handle);auto x=samples(e,pcm);if(!ctx||x.empty()||!language||!signal)return nullptr;
+    JavaVM *vm=nullptr;if(e->GetJavaVM(&vm)!=JNI_OK)return nullptr;
+    auto cls=e->GetObjectClass(signal);if(!cls)return nullptr;
+    auto method=e->GetMethodID(cls,"isCancelled","()Z");e->DeleteLocalRef(cls);if(!method)return nullptr;
+    auto global=e->NewGlobalRef(signal);if(!global)return nullptr;
+    AbortState abort{vm,global,method};
+    const char *lang=e->GetStringUTFChars(language,nullptr);if(!lang){e->DeleteGlobalRef(global);return nullptr;}
     auto p=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     p.language=lang;p.n_threads=std::max(1,std::min(8,(int)threads));p.translate=false;p.no_context=true;
     p.print_progress=false;p.print_realtime=false;p.print_timestamps=false;p.print_special=false;p.suppress_blank=true;
     p.token_timestamps=true;p.max_len=56;p.split_on_word=true;p.n_max_text_ctx=0;p.no_speech_thold=.65f;p.entropy_thold=2.4f;p.logprob_thold=-1.f;
     p.temperature_inc=0.0f;
-    int rc=whisper_full(ctx,p,x.data(),static_cast<int>(x.size()));e->ReleaseStringUTFChars(language,lang);if(rc!=0)return nullptr;
+    p.abort_callback=abort_decode;p.abort_callback_user_data=&abort;
+    int rc=whisper_full(ctx,p,x.data(),static_cast<int>(x.size()));e->ReleaseStringUTFChars(language,lang);e->DeleteGlobalRef(global);
+    if(e->ExceptionCheck()||abort.failed.load()||abort.stopped.load()||rc!=0)return nullptr;
     std::string out;
     for(int i=0;i<whisper_full_n_segments(ctx);i++){
         const char *raw=whisper_full_get_segment_text(ctx,i);if(!raw)continue;

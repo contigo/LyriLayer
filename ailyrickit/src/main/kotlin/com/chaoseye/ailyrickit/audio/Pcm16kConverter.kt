@@ -8,15 +8,17 @@ import kotlin.math.min
  * preserves frame counts across decoder buffers, with modest downsampling filtering.
  * Not a studio-quality resampler. Output contains only complete 16 kHz samples. */
 internal class Pcm16kConverter(private val rate: Int, private val channels: Int,
-    private val format: Format, private val maxSamples: Int = 16000 * 60 * 12) {
+    private val format: Format, private val maxSamples: Int = 16000 * 60 * 12, expectedSamples: Int? = null) {
     enum class Format(val bytes: Int) { U8(1), S16(2), S24(3), S32(4), F32(4) }
     init { require(rate in 8000..384000 && channels in 1..32 && maxSamples > 0) }
-    private var out = FloatArray(min(16000 * 10, maxSamples))
+    private var out = FloatArray((expectedSamples ?: (16000 * 10)).coerceIn(1, maxSamples))
+    private var finished = false
     private var count = 0
     private var remaining = rate
     private var sum = 0.0
     val size: Int get() = count
     fun append(buffer: ByteBuffer) {
+        check(!finished) { "PCM converter already finished" }
         val b = buffer.slice().order(ByteOrder.LITTLE_ENDIAN)
         require(b.remaining() % (format.bytes * channels) == 0) { "Incomplete PCM frame" }
         while (b.hasRemaining()) {
@@ -45,5 +47,11 @@ internal class Pcm16kConverter(private val rate: Int, private val channels: Int,
             }
         }
     }
-    fun finish(): FloatArray = out.copyOf(count)
+    fun finish(): FloatArray {
+        if (!finished) {
+            if (out.size != count) out = out.copyOf(count)
+            finished = true
+        }
+        return out
+    }
 }

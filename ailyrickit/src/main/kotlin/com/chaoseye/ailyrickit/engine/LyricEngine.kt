@@ -13,6 +13,7 @@ interface InferenceBackend : Closeable {
     fun detect(pcm: FloatArray, threads: Int): L.Vote?
     /** Times are local to the PCM window, in milliseconds. */
     fun decode(pcm: FloatArray, language: String, threads: Int): List<P.Segment>
+    fun decode(pcm: FloatArray, language: String, threads: Int, cancelled: () -> Boolean): List<P.Segment> = decode(pcm, language, threads)
 }
 
 data class ExtractionResult(val language: String?, val lines: List<P.Segment>,
@@ -29,7 +30,7 @@ data class ExtractionProgress(val phase: String, val completed: Int, val total: 
 
 /** V16-inspired voting and raw-context policy. A backend is opened once,
  * reused across songs, and closed explicitly. Calls are serialized.
- * Cancellation is cooperative between backend calls, NOT native mid-call abort. */
+ * Cancellation is cooperative; native decode additionally checks the abort callback. */
 class LyricEngine(private val backend: InferenceBackend) : Closeable {
     private var closed = false
     @Synchronized override fun close() {
@@ -73,7 +74,7 @@ class LyricEngine(private val backend: InferenceBackend) : Closeable {
         val clean = mutableListOf<P.Segment>(); val review = mutableListOf<P.Segment>(); val gaps = mutableListOf<LongRange>()
         for ((i, w) in windows.withIndex()) {
             checkCancel()
-            val raw = backend.decode(w.pcm(pcm), selected, threads)
+            val raw = backend.decode(w.pcm(pcm), selected, threads) { cancelled() || Thread.currentThread().isInterrupted }
             checkCancel()
             val partition = PrimaryOnlyPolicy.partition(raw, w.end-w.start, w.coreStart-w.start, w.coreEnd-w.start)
             fun absolute(s: P.Segment) = s.copy(startMs=s.startMs+w.start, endMs=s.endMs+w.start)

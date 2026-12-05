@@ -164,3 +164,7 @@ Apache License 2.0 (LICENSE).
 
 ## v0.1.46 — AI 품질 검토
 - 엔진의 검토 후보 및 미해결 분석 구간을 개별/일괄/자동 싱크 화면에 전달. 의심 결과 자동 저장 보류, 원문 및 기존 가사 보호. AI 대기열 DB v1→v2 비파괴 마이그레이션. 미해결 구간은 실제 가사 누락을 확정하는 지표가 아닙니다.
+
+## v0.1.48 — Native cancellation and PCM allocation
+- Per-decode whisper abort callback with scoped JNI global reference and worker thread attachment; language detection remains cooperative between calls.
+- PCM allocation uses bounded duration hints and transfers the final exact array without an unnecessary copy when capacity matches. Actual device cancellation latency and memory savings require measurement.
