@@ -103,7 +103,8 @@ internal object AiQueue {
                         }
                         if (!DeviceLyrics.supported() || !DeviceLyrics.ready(c)) error("온라인 싱크 가사 없음 · AI 모델을 다운로드하세요.")
                         _live.update { it.copy(stage="AI 분석 준비") }
-                        val extraction=DeviceLyrics.extract(c,t,item.language,retainForBatch=true,preview={text->
+                        var metrics=""
+                        val extraction=DeviceLyrics.extract(c,t,item.language,retainForBatch=true,metrics={metrics=it},preview={text->
                             _live.update{old->if(old.key==item.key&&!old.stopping)old.copy(preview=text)else old}
                         }){n,stage->
                             _live.update{old->if(old.key==item.key&&!old.stopping)old.copy(percent=n.coerceIn(0,100),stage=stage)else old}
@@ -122,7 +123,7 @@ internal object AiQueue {
                         completedCount++;elapsedTotal+=elapsed
                         val resultMessage=if(kind==AiQueueRules.ALIGN)"매칭 "+(marks.size-uncertain)+"/"+marks.size+"줄 · 검토 필요" else "AI 생성 가사 · 검토 필요"
                         val reviewMessage=if(quality.needsReview)quality.summary+" · 자동 저장 보류" else resultMessage
-                        val result=item.copy(kind=kind,state="review",draft=draft,plain=plain,baseline=AiQueueRules.fingerprint(before),uncertain=uncertain,message=reviewMessage+" · "+AiPerformance.time(elapsed),qualityDetails=quality.details)
+                        val result=item.copy(kind=kind,state="review",draft=draft,plain=plain,baseline=AiQueueRules.fingerprint(before),uncertain=uncertain,message=reviewMessage+" · "+AiPerformance.time(elapsed)+"\n"+metrics,qualityDetails=quality.details)
                         // Persist the review draft before attempting automatic registration.
                         mutex.withLock {
                             dao.update(result)
@@ -188,7 +189,7 @@ internal object AiQueue {
                 db.dao().put(result)
             }
         }
-        queue.update(item.copy(state="saved",draft="",message=if(automatic)"자동 저장 완료" else "검토 후 저장 완료"))
+        queue.update(item.copy(state="saved",draft="",message=(if(automatic)"자동 저장 완료" else "검토 후 저장 완료")+item.message.substringAfter("\n","").let{if(it.isBlank())"" else "\n"+it}))
         Playback.retry.value++
     }
     fun approve(context:Context,key:String,editedDraft:String){

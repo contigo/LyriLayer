@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
         var aiBaseline by remember { mutableStateOf<String?>(null) }
         var aiPreview by remember { mutableStateOf("") }
         var aiStatus by remember { mutableStateOf("") }
+        var aiMetrics by remember { mutableStateOf("") }
         var aiProgress by remember { mutableIntStateOf(0) }
         var aiRunning by remember { mutableStateOf(false) }
         var aiFailed by remember { mutableStateOf(false) }
@@ -159,7 +160,7 @@ class MainActivity : ComponentActivity() {
         var aiTask by remember { mutableStateOf<Job?>(null) }
         var aiRunId by remember { mutableIntStateOf(0) }
         fun clearAi(){
-            aiTrack=null;aiTarget=null;aiResult="";aiQuality=null;aiBaseline=null;aiPreview="";aiStatus="";aiProgress=0;aiFailed=false
+            aiMetrics="";aiTrack=null;aiTarget=null;aiResult="";aiQuality=null;aiBaseline=null;aiPreview="";aiStatus="";aiProgress=0;aiFailed=false
         }
         fun openAi(t:Track){
             if(aiTarget?.key!=t.key){
@@ -804,6 +805,7 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.heightIn(max=490.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     Text(t.title,style=MaterialTheme.typography.titleMedium)
                     Text(aiStatus,color=if(aiFailed)failureColor else aiColor)
+                    if(aiMetrics.isNotBlank())Text(aiMetrics,fontSize=12.sp)
                     if(!aiRunning&&aiResult.isBlank()){
                         Text("가사 언어")
                         listOf("auto" to "자동 감지","ko" to "한국어","en" to "영어","ja" to "일본어").forEach{(code,label)->
@@ -812,16 +814,17 @@ class MainActivity : ComponentActivity() {
                     }
                     if(!modelReady)Text("설정에서 AI 모델을 먼저 다운로드하세요.")
                     Button(enabled=modelReady&&!aiRunning&&!aiSaving,onClick={
-                        aiRunning=true;aiResult="";aiQuality=null;aiBaseline=null;aiPreview="";aiProgress=0;aiFailed=false;aiStatus="AI 분석 준비"
+                        aiMetrics="";aiRunning=true;aiResult="";aiQuality=null;aiBaseline=null;aiPreview="";aiProgress=0;aiFailed=false;aiStatus="AI 분석 준비"
                         val language=aiLanguage
                         val runId=++aiRunId
                         aiTask=scope.launch{
                             try{
                                 aiBaseline=AiQueueRules.fingerprint(db.dao().get(t.key))
-                                val extraction=DeviceLyrics.extract(this@MainActivity,t,language,
+                                var measured=""
+                                val extraction=DeviceLyrics.extract(this@MainActivity,t,language,metrics={measured=it},
                                     preview={raw->runOnUiThread{if(aiRunning&&aiRunId==runId)aiPreview=raw}}
                                 ){n,stage->runOnUiThread{if(aiRunning&&aiRunId==runId){aiProgress=n.coerceIn(0,100);aiStatus=stage}}}
-                                aiResult=extraction.lrc;aiQuality=AiQualityReport.from(extraction)
+                                aiMetrics=measured;aiResult=extraction.lrc;aiQuality=AiQualityReport.from(extraction)
                                 aiPreview=aiResult;aiProgress=100;aiStatus=if(aiQuality?.needsReview==true)"품질 검토 필요 · "+aiQuality!!.summary else "AI 가사를 검토한 뒤 저장하세요."
                             }catch(e:CancellationException){aiFailed=true;aiStatus="분석 중단 · 미리보기는 저장되지 않습니다.";throw e}
                             catch(e:Exception){aiFailed=true;aiStatus="분석 오류: ${e.message}"}

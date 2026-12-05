@@ -30,6 +30,7 @@ internal fun SyncManager(context:Context,track:Track,lyric:Lyric,now:NowPlaying,
     var progress by remember{mutableIntStateOf(0)}
     var status by remember{mutableStateOf("")}
     var qualityDetails by remember{mutableStateOf("")}
+    var metrics by remember{mutableStateOf("")}
     var task by remember{mutableStateOf<Job?>(null)}
     var language by remember{mutableStateOf("auto")}
     var preview by remember{mutableStateOf(emptyList<Line>())}
@@ -52,12 +53,14 @@ internal fun SyncManager(context:Context,track:Track,lyric:Lyric,now:NowPlaying,
         times=lines.map{LyricDisplay.timestamp(it.ms)};source=kind;uncertain=emptySet();qualityDetails="";mode="edit"
     }
     fun startAi(){
-        running=true;progress=0;preview=emptyList();qualityDetails="";status="AI 분석 준비";mode="ai"
+        metrics="";running=true;progress=0;preview=emptyList();qualityDetails="";status="AI 분석 준비";mode="ai"
         task=scope.launch{
             try{
-                val result=DeviceLyrics.extract(context,track,language,preview={raw->
+                var measured=""
+                val result=DeviceLyrics.extract(context,track,language,metrics={measured=it},preview={raw->
                     scope.launch{if(running)preview=Lrc.parse(raw)}
                 }){n,stage->scope.launch{if(running){progress=n;status=stage}}}
+                metrics=measured
                 status="원본 가사와 인식 시간 매칭 중"
                 val marks=withContext(Dispatchers.Default){PlainSync.align(original,Lrc.parse(result.lrc),track.duration)}
                 val quality=AiQualityReport.from(result)
@@ -85,6 +88,7 @@ internal fun SyncManager(context:Context,track:Track,lyric:Lyric,now:NowPlaying,
             Text(track.title,style=MaterialTheme.typography.titleMedium)
             if(status.isNotBlank())Text(status,fontSize=13.sp)
             if(!running)AiQualityPanel(qualityDetails)
+            if(!running&&metrics.isNotBlank())Text(metrics,fontSize=12.sp)
             when(mode){
                 "menu"->{
                     Text("원본 가사 "+rows.size+"줄 · 원문 유지",fontSize=14.sp)

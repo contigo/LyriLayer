@@ -79,14 +79,17 @@ object DeviceLyrics {
             }finally{tmp.delete()}
         }
     }
-    suspend fun extract(c:Context,t:Track,language:String,retainForBatch:Boolean=false,preview:(String)->Unit={},progress:(Int,String)->Unit):ExtractionResult=lock.withLock{
+    suspend fun extract(c:Context,t:Track,language:String,retainForBatch:Boolean=false,metrics:(String)->Unit={},preview:(String)->Unit={},progress:(Int,String)->Unit):ExtractionResult=lock.withLock{
         _activeAnalysis.value=AiAnalysisProgress(t.key,0)
         try {
         withContext(Dispatchers.IO){
+            val meter=AiRunMeter()
             fun report(percent:Int,stage:String){
+                meter.stage(stage)
                 _activeAnalysis.value=AiAnalysisProgress(t.key,percent.coerceIn(0,100))
                 progress(percent,stage)
             }
+            meter.stage("모델 검증")
             if(t.excluded||t.uri.isBlank()||MusicRules.excluded("",t.fileName,t.title))throw IOException("분석할 음악 파일이 없습니다")
             val spec=AiPerformance.small
             val file=model(c,spec)
@@ -120,7 +123,10 @@ object DeviceLyrics {
                 report(100,"확인 후 저장하세요")
                 success=true
                 return@withContext result
-            }finally{if(!retainForBatch||!reuse||!success)closeCached()}
+            }finally{
+                try{if(!retainForBatch||!reuse||!success)closeCached()}
+                finally{metrics(meter.finish())}
+            }
         }
         }finally{_activeAnalysis.value=null;if(!retainForBatch)withContext(NonCancellable+Dispatchers.IO){closeCached()}}
     }
