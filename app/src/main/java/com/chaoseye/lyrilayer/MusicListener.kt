@@ -233,8 +233,9 @@ class MusicListener : NotificationListenerService() {
         val interactive=getSystemService(PowerManager::class.java).isInteractive
         val enabled=prefs.getBoolean("overlay",false)
         if(!playing||!interactive||!enabled||!permission){
-            clearTrack();hide()
             val track=if(title.isBlank())null else Track(title,m?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(),m?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(),m?.getLong(MediaMetadata.METADATA_KEY_DURATION)?:0)
+            if(!PlaybackCachePolicy.retain(activeKey,track?.key,force,enabled,permission,fetch?.isActive==true))clearTrack()
+            hide()
             val reason=when{
                 !permission->"다른 앱 위에 표시 권한 필요"
                 !interactive->"화면 꺼짐"
