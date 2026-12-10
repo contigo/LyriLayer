@@ -16,7 +16,11 @@ internal object PlainSync {
         return lines.mapIndexed{i,text->Line(i.toLong()*duration/lines.size,text)}
     }
     fun static(raw:String)=rows(raw).take(3).joinToString("\n")
-    fun lrc(lines:List<Line>)=lines.joinToString("\n"){"["+LyricDisplay.timestamp(it.ms)+"]"+it.text}
+    fun lrc(lines:List<Line>)=lines.joinToString("\n"){"["+formatTime(it.ms)+"]"+it.text}
+    private fun formatTime(ms:Long):String {
+        val t=ms.coerceAtLeast(0)
+        return java.lang.String.format(java.util.Locale.ROOT,"%02d:%02d.%03d",t/60000,(t/1000)%60,t%1000)
+    }
     fun parseTime(value:String):Long? {
         val m=Regex("""^(\d{1,5}):([0-5]\d)(?:[.:](\d{1,3}))?$""").matchEntire(value.trim())?:return null
         return m.groupValues[1].toLong()*60000+m.groupValues[2].toLong()*1000+(m.groupValues[3].padEnd(3,'0').toLongOrNull()?:0)
