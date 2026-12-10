@@ -19,7 +19,7 @@ internal object PlainSync {
     fun lrc(lines:List<Line>)=lines.joinToString("\n"){"["+formatTime(it.ms)+"]"+it.text}
     private fun formatTime(ms:Long):String {
         val t=ms.coerceAtLeast(0)
-        return java.lang.String.format(java.util.Locale.ROOT,"%02d:%02d.%03d",t/60000,(t/1000)%60,t%1000)
+        return if(t%10==0L) LyricDisplay.timestamp(t) else java.lang.String.format(java.util.Locale.ROOT,"%02d:%02d.%03d",t/60000,(t/1000)%60,t%1000)
     }
     fun parseTime(value:String):Long? {
         val m=Regex("""^(\d{1,5}):([0-5]\d)(?:[.:](\d{1,3}))?$""").matchEntire(value.trim())?:return null
