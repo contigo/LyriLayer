@@ -155,7 +155,10 @@ class MusicListener : NotificationListenerService() {
             }
         }
         val receiver=object:android.content.BroadcastReceiver(){
-            override fun onReceive(context:Context?,intent:android.content.Intent?){signal()}
+            override fun onReceive(context:Context?,intent:android.content.Intent?){
+                if(intent?.action==android.content.Intent.ACTION_CONFIGURATION_CHANGED){hide();windowContext=null}
+                signal()
+            }
         }
         val opListener=android.app.AppOpsManager.OnOpChangedListener { _,_->signal() }
         val retryJob=launch{
@@ -279,9 +282,8 @@ class MusicListener : NotificationListenerService() {
                 finally{if(isActive)onChanged()}
             }
         }
-        val delta=if(playing && state.lastPositionUpdateTime>0) ((now-state.lastPositionUpdateTime).coerceAtLeast(0)*state.playbackSpeed).toLong() else 0
-        val position=(state.position+delta).coerceIn(0,if(track.duration>0) track.duration else Long.MAX_VALUE)
-        val index=Lrc.index(lines,position-(lyric?.offset ?: 0))
+        val position=OverlayTiming.position(state.position,state.lastPositionUpdateTime,now,state.playbackSpeed,playing,track.duration)
+        val index=Lrc.index(lines,OverlayTiming.adjustedPosition(position,lyric?.offset ?: 0L))
         val plainMode=prefs.getString(PlainSync.MODE_KEY,PlainSync.ESTIMATE)
         val content=OverlayContent.saved(
             enabled,playing,permission,interactive,excludedTrack,
