@@ -19,6 +19,63 @@ internal object AiQueue {
     val live = _live.asStateFlow()
     private val _notice = MutableStateFlow("")
     val notice = _notice.asStateFlow()
+    private val _rangeReview = MutableStateFlow<RangeReview?>(null)
+    val rangeReview = _rangeReview.asStateFlow()
+    private val _rangeSaving = MutableStateFlow(false)
+    val rangeSaving = _rangeSaving.asStateFlow()
+
+    fun startRange(context:Context,track:Track,range:LyricRange,language:String) {
+        if(task?.isActive==true||_live.value.running||_rangeReview.value!=null||_rangeSaving.value)return
+        val c=context.applicationContext
+        if(!DeviceLyrics.supported()||!DeviceLyrics.ready(c)){_notice.value="AI 모델을 먼저 다운로드하세요.";return}
+        if(!FloatingPermissions.audioGranted(c)){_notice.value="음악 접근 권한을 허용하세요.";return}
+        _notice.value=""
+        _live.value=QueueLive(running=true,key=track.key,stage="구간 재분석 준비",startedAt=android.os.SystemClock.elapsedRealtime())
+        task=scope.launch {
+            try {
+                val before=LyricsDb.get(c).dao().get(track.key)
+                check(RangeLyrics.eligible(track,before)&&range.endMs<=track.duration){"구간 재분석 대상이 변경되었습니다."}
+                val baseline=checkNotNull(before)
+                val result=DeviceLyrics.extractRange(c,track,language,range){n,stage->
+                    _live.update{old->if(!old.stopping)old.copy(percent=n.coerceIn(0,100),stage="구간 · "+stage)else old}
+                }
+                currentCoroutineContext().ensureActive()
+                val lines=result.lines.filter{it.startMs in range && it.text.isNotBlank()}.map{Line(it.startMs,it.text)}
+                val quality=AiQualityReport.from(result)
+                // No automatic write, even when existing auto-save preference is enabled.
+                val draft=PlainSync.lrc(lines)
+                if(draft.isBlank()&&!quality.needsReview)error("선택 구간에서 가사를 인식하지 못했습니다.")
+                _rangeReview.value=RangeReview(track,baseline,range,draft,quality.details)
+                _notice.value="구간 재분석 완료 · 원본과 비교 후 저장하세요."
+            }catch(e:CancellationException){_notice.value="구간 분석 중단 · 원본 가사 유지";throw e}
+            catch(e:Exception){_notice.value="구간 재분석 실패: "+(e.message?:"오류")}
+            catch(e:LinkageError){_notice.value="구간 재분석 AI 엔진 오류"}
+            finally{_live.value=QueueLive();task=null}
+        }
+    }
+    fun discardRange(){
+        if(!_rangeSaving.value){_rangeReview.value=null;_notice.value="구간 후보 삭제 · 원본 가사 유지"}
+    }
+    fun approveRange(context:Context,review:RangeReview,draft:String){
+        if(_rangeSaving.value||_rangeReview.value!==review)return
+        _rangeSaving.value=true
+        val c=context.applicationContext
+        scope.launch{
+            try{
+                val db=LyricsDb.get(c)
+                val updated=RangeLyrics.merge(review.baseline,review.range,draft)
+                db.withTransaction{
+                    val latest=db.dao().get(review.track.key)
+                    check(latest==review.baseline){"분석 후 원본 가사가 변경되어 저장하지 않았습니다."}
+                    db.dao().put(updated)
+                }
+                _rangeReview.value=null;_notice.value="선택 구간 저장 완료"
+                Playback.retry.value++
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){_notice.value="구간 저장 실패: "+(e.message?:"오류")}
+            finally{_rangeSaving.value=false}
+        }
+    }
     private suspend fun init(c:Context) {
         if (!initialized) { AiQueueDb.get(c).dao().recover(); initialized=true }
     }
@@ -41,7 +98,7 @@ internal object AiQueue {
         }
     }
     fun start(context:Context) {
-        if(task?.isActive==true||_live.value.running)return
+        if(task?.isActive==true||_live.value.running||_rangeReview.value!=null||_rangeSaving.value)return
         val c=context.applicationContext
         if(!OnlineLyricsSettings.enabled(c)&&(!DeviceLyrics.supported()||!DeviceLyrics.ready(c))){_notice.value="AI 모델을 먼저 다운로드하세요.";return}
         if(!FloatingPermissions.audioGranted(c)){_notice.value="음악 접근 권한을 허용하세요.";return}
@@ -159,11 +216,11 @@ internal object AiQueue {
         }
     }
     suspend fun clearForReset(context:Context):Int {
-        check(!_live.value.running && task?.isActive!=true) { "AI 분석을 중지한 후 초기화하세요." }
+        check(!_live.value.running && task?.isActive!=true && !_rangeSaving.value) { "AI 분석을 중지한 후 초기화하세요." }
         return mutex.withLock {
-            check(!_live.value.running && task?.isActive!=true) { "AI 분석 중에는 초기화할 수 없습니다." }
+            check(!_live.value.running && task?.isActive!=true && !_rangeSaving.value) { "AI 분석 중에는 초기화할 수 없습니다." }
             init(context.applicationContext)
-            AiQueueDb.get(context).dao().clearAll().also { _notice.value="AI 분석 목록 초기화 완료" }
+            AiQueueDb.get(context).dao().clearAll().also { _rangeReview.value=null;_notice.value="AI 분석 목록 초기화 완료" }
         }
     }
     fun pause(){if(_live.value.running){_live.value=_live.value.copy(stopping=true,stage="현재 구간 종료 후 중지");task?.cancel()}}
@@ -205,3 +262,4 @@ internal object AiQueue {
         }
     }
 }
+

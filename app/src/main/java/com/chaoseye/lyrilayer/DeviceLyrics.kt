@@ -79,7 +79,11 @@ object DeviceLyrics {
             }finally{tmp.delete()}
         }
     }
-    suspend fun extract(c:Context,t:Track,language:String,retainForBatch:Boolean=false,metrics:(String)->Unit={},preview:(String)->Unit={},progress:(Int,String)->Unit):ExtractionResult=lock.withLock{
+    suspend fun extract(c:Context,t:Track,language:String,retainForBatch:Boolean=false,metrics:(String)->Unit={},preview:(String)->Unit={},progress:(Int,String)->Unit):ExtractionResult =
+        extractInternal(c,t,language,retainForBatch,metrics,preview,null,progress)
+    internal suspend fun extractRange(c:Context,t:Track,language:String,range:LyricRange,progress:(Int,String)->Unit):ExtractionResult =
+        extractInternal(c,t,language,false,{}, {},range,progress)
+    private suspend fun extractInternal(c:Context,t:Track,language:String,retainForBatch:Boolean,metrics:(String)->Unit,preview:(String)->Unit,range:LyricRange?,progress:(Int,String)->Unit):ExtractionResult=lock.withLock{
         _activeAnalysis.value=AiAnalysisProgress(t.key,0)
         try {
         withContext(Dispatchers.IO){
@@ -107,9 +111,7 @@ object DeviceLyrics {
                 val kit=cachedKit?:AiLyricKit.open(c,file,cancelled={job?.isActive==false}).also{
                     cachedKit=it;cachedStamp=stamp
                 }
-                val result=kit.extract(Uri.parse(t.uri),language,threads,
-                    cancelled={job?.isActive==false},
-                    progress={p->
+                val onProgress:(com.chaoseye.ailyrickit.engine.ExtractionProgress)->Unit={p->
                         val ratio=if(p.total>0)p.completed.toDouble()/p.total else 0.0
                         val fraction=ratio.coerceIn(0.0,1.0)
                         when(p.phase){
@@ -117,7 +119,12 @@ object DeviceLyrics {
                             "language"->report(10+(fraction*15).toInt(),"대표 언어 감지")
                             "decode"->report(25+(fraction*74).toInt(),"Small · 가사 인식")
                         }
-                    },preview=preview)
+                }
+                val uri=Uri.parse(t.uri)
+                val result=if(range==null)kit.extract(uri,language,threads,
+                    cancelled={job?.isActive==false},progress=onProgress,preview=preview)
+                else kit.extractRange(uri,range.startMs,range.endMs,language,threads,
+                    cancelled={job?.isActive==false},progress=onProgress)
                 currentCoroutineContext().ensureActive()
                 if(result.lines.isEmpty() && !AiQualityReport.from(result).needsReview)throw IOException("인식된 가사가 없습니다")
                 report(100,"확인 후 저장하세요")
@@ -131,3 +138,4 @@ object DeviceLyrics {
         }finally{_activeAnalysis.value=null;if(!retainForBatch)withContext(NonCancellable+Dispatchers.IO){closeCached()}}
     }
 }
+

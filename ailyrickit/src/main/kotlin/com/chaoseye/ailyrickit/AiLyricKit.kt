@@ -23,6 +23,21 @@ class AiLyricKit private constructor(private val decoder: AndroidAudioDecoder, p
         }
         return engine.extract(pcm, language, threads, cancelled, progress, preview)
     }
+    /** Decode locally, then run inference only on the selected half-open audio interval.
+     * Result and review timestamps use the original song timeline. */
+    @Synchronized fun extractRange(uri: Uri, startMs: Long, endMs: Long,
+        language: String = "auto", threads: Int = 4,
+        cancelled: () -> Boolean = { false }, progress: (ExtractionProgress) -> Unit = {}): ExtractionResult {
+        check(!closed)
+        require(language in setOf("auto", "ko", "en", "ja") && threads in 1..8)
+        require(startMs >= 0 && endMs > startMs && endMs <= 720000L)
+        val pcm = decoder.decode(uri, cancelled) { ms, total ->
+            progress(ExtractionProgress("audio", ms.toInt(), total?.toInt() ?: 0))
+        }
+        if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException("Extraction cancelled")
+        val selected = AudioRange.crop(pcm, startMs, endMs)
+        return AudioRange.absolute(engine.extract(selected, language, threads, cancelled, progress), startMs)
+    }
     @Synchronized override fun close() { if (!closed) { closed = true; engine.close() } }
     companion object {
         fun open(context: Context, model: File, trustedSha256: String = ModelVerifier.MODEL_SHA256, cancelled: () -> Boolean = { false }): AiLyricKit {
@@ -33,3 +48,4 @@ class AiLyricKit private constructor(private val decoder: AndroidAudioDecoder, p
         }
     }
 }
+
