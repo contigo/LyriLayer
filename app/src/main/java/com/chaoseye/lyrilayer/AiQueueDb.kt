@@ -30,7 +30,8 @@ internal interface AiQueueDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(entries: List<AiQueueEntry>)
     @Update suspend fun update(entry: AiQueueEntry)
     @Query("UPDATE ai_queue SET state='pending', message='이전 분석 중단 · 다시 시작 가능' WHERE state='running'") suspend fun recover()
-    @Query("UPDATE ai_queue SET state='pending', message='', draft='', plain='', baseline='', uncertain=0, qualityDetails='' WHERE state='failed'") suspend fun retryFailed()
+    @Query("UPDATE ai_queue SET state='pending', draft='', plain='', baseline='', uncertain=0, qualityDetails='' WHERE state='failed'") suspend fun retryFailed()
+    @Query("UPDATE ai_queue SET state='pending', draft='', plain='', baseline='', uncertain=0, qualityDetails='' WHERE state='failed' AND `key`=:key") suspend fun retryOne(key:String)
     @Query("DELETE FROM ai_queue WHERE `key`=:key AND state!='running'") suspend fun remove(key: String)
     @Query("DELETE FROM ai_queue WHERE state IN ('saved','skipped')") suspend fun clearFinished()
 }

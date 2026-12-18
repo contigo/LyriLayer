@@ -105,8 +105,10 @@ internal object AiQueue {
         _live.value=QueueLive(running=true,stage="대기열 준비")
         task=scope.launch {
             var active:AiQueueEntry?=null
-            val dao=AiQueueDb.get(c).dao()
+            var recoveryDao:AiQueueDao?=null
             try {
+                val dao=AiQueueDb.get(c).dao()
+                recoveryDao=dao
                 mutex.withLock {init(c)}
                 val tracks=withContext(Dispatchers.IO){Library.scan(c).associateBy{it.key}}
                 var completedCount=0
@@ -121,8 +123,11 @@ internal object AiQueue {
                     try {
                         var before=db.get(item.key)
                         var kind=t?.let{AiQueueRules.kind(it,before)}
-                        if(t==null||kind==null) {
-                            dao.update(item.copy(state="skipped",message="음원 없음 또는 이미 싱크 등록됨"));active=null;continue
+                        if(t==null) {
+                            dao.update(item.copy(state="failed",message="음원을 찾을 수 없습니다. 음악 접근 권한과 파일 위치를 확인하세요."));active=null;continue
+                        }
+                        if(kind==null) {
+                            dao.update(item.copy(state="skipped",message="이미 싱크 등록됨 또는 분석 대상 제외"));active=null;continue
                         }
                         val started=android.os.SystemClock.elapsedRealtime()
                         _live.value=QueueLive(running=true,key=item.key,stage="AI 분석 준비",startedAt=started,completedCount=completedCount,elapsedTotal=elapsedTotal)
@@ -210,7 +215,7 @@ internal object AiQueue {
             catch(e:Exception){_notice.value="대기열 오류: "+e.message}
             finally {
                 try{withContext(NonCancellable){active?.let{item->
-                    if(dao.get(item.key)?.state=="running")dao.update(item.copy(state="pending",message="분석 중단 · 다시 시작 가능"))
+                    recoveryDao?.let{dao->if(dao.get(item.key)?.state=="running")dao.update(item.copy(state="pending",message="분석 중단 · 다시 시작 가능"))}
                 }}}finally{try{DeviceLyrics.releaseBatchModel()}finally{_live.value=QueueLive();task=null}}
             }
         }
@@ -224,7 +229,10 @@ internal object AiQueue {
         }
     }
     fun pause(){if(_live.value.running){_live.value=_live.value.copy(stopping=true,stage="현재 구간 종료 후 중지");task?.cancel()}}
-    fun retry(context:Context)=mutate(context){it.retryFailed()}
+    fun retry(context:Context,key:String?=null)=mutate(context){dao->
+        if(key==null)dao.retryFailed() else dao.retryOne(key)
+        _notice.value="실패 곡을 대기열로 이동했습니다. 분석 시작 / 재개를 눌러주세요."
+    }
     fun remove(context:Context,key:String)=mutate(context){it.remove(key)}
     fun clearFinished(context:Context)=mutate(context){it.clearFinished()}
     private fun mutate(context:Context, action:suspend(AiQueueDao)->Unit){

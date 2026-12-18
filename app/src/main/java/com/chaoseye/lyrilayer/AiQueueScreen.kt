@@ -103,11 +103,12 @@ internal fun ColumnScope.AiQueueScreen(context:Context, tracks:List<Track>, lyri
                         Text(item.title,style=MaterialTheme.typography.titleSmall)
                         Text(item.artist+" · "+if(item.kind==AiQueueRules.ALIGN)"AI 자동 싱크" else "AI 가사 추출",fontSize=12.sp)
                         Text(when(item.state){"pending"->"대기";"running"->"분석 중 "+live.percent+"%";"review"->"검토 필요";"saved"->"저장 완료";"failed"->"실패";else->"건너뜀"},color=if(item.state=="failed")MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,fontSize=13.sp)
-                        if(item.message.isNotBlank())Text(item.message,fontSize=12.sp)
+                        if(item.message.isNotBlank())Text(if(item.state=="pending")"이전 상태: "+item.message else item.message,fontSize=12.sp)
                     }
                     if(item.state!="running"){
                         var menu by remember(item.key){mutableStateOf(false)}
                         Box{IconButton(onClick={menu=true}){Text("⋮",fontSize=24.sp)};DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                            if(item.state=="failed")DropdownMenuItem(text={Text("이 곡만 재시도 대기")},onClick={menu=false;AiQueue.retry(context,item.key)})
                             if(item.state=="review")DropdownMenuItem(text={Text("검토")},onClick={menu=false;review=item})
                             DropdownMenuItem(text={Text("제거")},onClick={menu=false;AiQueue.remove(context,item.key)})
                         }}
